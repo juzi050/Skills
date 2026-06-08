@@ -1,12 +1,19 @@
 ---
 name: prompt-engineering
-description: "Reference guide and templates for writing effective AI agent and tool prompts, extracted from Anthropic's Claude Code CLI prompt system. Use when designing system prompts, agent prompts, tool descriptions, or any LLM-facing instructions."
+description: "Reference guide and templates for writing effective AI agent and tool prompts. Use when designing system prompts, agent prompts, tool descriptions, or any LLM-facing instructions."
 ---
 
 # Prompt Engineering Patterns
 
-Extracted from Anthropic's Claude Code CLI prompt system (reverse-engineered).
-A reference guide for writing effective AI agent and tool prompts.
+A practical guide for writing effective AI agent and tool prompts.
+
+## How to use this skill
+
+When you need to write a prompt — for a system, an agent, a tool, or any LLM-facing instruction — use this guide. It contains battle-tested patterns organized by purpose. You don't need to use every pattern every time. Scan the checklist (Section 13) to identify which patterns apply to your use case, then jump to the relevant sections.
+
+The templates in Section 14 are ready-to-use starting points.
+
+---
 
 ## Part A: Architecture
 
@@ -14,25 +21,24 @@ A reference guide for writing effective AI agent and tool prompts.
 
 ## 1. The Three-Layer Prompt Architecture
 
-The Claude Code prompt system has three layers, each with a distinct role:
+Effective AI agent systems use three layers of prompts, each with a distinct role:
 
 ```
-Layer 1: System Prompt     — Static identity, rules, coding conventions, communication style
+Layer 1: System Prompt     — Core identity, rules, conventions, communication style
 Layer 2: Tool Descriptions — Per-tool prompts describing what each tool does and when to use it
-Layer 3: Agent Prompts     — Complete system prompt replacements for specialized sub-agents
+Layer 3: Agent Prompts     — Specialized prompts that replace or extend the system prompt for specific sub-tasks
 ```
 
-**Layer 1 — System Prompt** is built once per session, split into static and dynamic sections:
+**Layer 1 — System Prompt** is the foundation. It defines who the agent is and how it behaves. For caching efficiency, split it into two zones:
 
-- **Static sections** (cached across users/sessions): intro/identity, system rules, coding guidelines, safety rules, tool usage priority, communication style
-- **Dynamic sections** (recomputed per-session or per-turn): session-specific guidance, memory, environment info, language preference, MCP server instructions
-- The boundary marker `__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__` enables the API layer to split the prompt into separately cacheable blocks for prompt caching optimization
+- **Static zone** (cached, rarely changes): identity, core rules, coding guidelines, safety rules, tool priority, communication style
+- **Dynamic zone** (recomputed per-session or per-turn): session state, memory, environment info, tool availability, external instructions
 
-**Layer 2 — Tool Descriptions** are generated at tool registration time. Each tool defines its own `prompt()` method that returns the description sent to the API. These are sent as the `tools` array, not embedded in system prompt text.
+A boundary marker between the static and dynamic zones lets the API layer cache the static portion separately, saving tokens on every request.
 
-**Layer 3 — Agent Prompts** are complete system prompt replacements for sub-agents. When the main agent spawns a sub-agent (Explore, Plan, Verification), the sub-agent gets a fully specialized system prompt tailored to its role, not the main system prompt.
+**Layer 2 — Tool Descriptions** are generated at registration time and sent as the `tools` array alongside the system prompt. Each tool defines its own behavior, triggering conditions, and relationship to other tools.
 
-**Source**: `src/constants/prompts.ts` (system prompt sections), `src/constants/systemPromptSections.ts` (cache architecture), `packages/builtin-tools/src/tools/*/prompt.ts` (tool descriptions), `packages/builtin-tools/src/tools/AgentTool/built-in/*.ts` (agent prompts)
+**Layer 3 — Agent Prompts** are complete or partial system prompt replacements for specialized sub-agents. When the main agent delegates a task (research, planning, verification), the sub-agent receives a prompt tailored to that specific role, not the main system prompt.
 
 ---
 
@@ -46,15 +52,14 @@ Layer 3: Agent Prompts     — Complete system prompt replacements for specializ
 
 This single sentence shapes model behavior more than any other line in the prompt. A vague identity produces vague behavior; a specific identity with a verb phrase describing core function produces targeted behavior.
 
-**Examples from the codebase**:
+**Examples**:
 
-| Prompt | Identity Line |
-|--------|--------------|
-| Main system prompt | `"You are an interactive agent that helps users with software engineering tasks."` |
-| Explore agent | `"You are a file search specialist for Claude Code, Anthropic's official CLI for Claude."` |
-| Plan agent | `"You are a software architect and planning specialist for Claude Code."` |
-| Verification agent | `"You are a verification specialist. Your job is not to confirm the implementation works — it's to try to break it."` |
-| General-purpose agent | `"You are an agent for Claude Code, Anthropic's official CLI for Claude."` |
+| Context | Identity Line |
+|---------|--------------|
+| Coding agent | `"You are a software engineer who helps users build and debug applications."` |
+| Code reviewer | `"You are a code review specialist. Your job is to find bugs, not confirm correctness."` |
+| File searcher | `"You are a file search specialist. You excel at navigating and exploring codebases."` |
+| Architect | `"You are a software architect. You design implementation plans and consider trade-offs."` |
 
 **Anti-pattern**: `"You are a helpful assistant"` — too vague, produces unfocused behavior.
 
@@ -63,15 +68,13 @@ This single sentence shapes model behavior more than any other line in the promp
 You are a [role] for [system]. You [primary verb phrase describing core function].
 ```
 
-**Source**: `src/constants/prompts.ts:178-187`, `exploreAgent.ts:24`, `planAgent.ts:21`, `verificationAgent.ts:10`, `generalPurposeAgent.ts:3`
-
 ---
 
 ## 3. Pattern: The CRITICAL Constraints Block
 
 **Rule**: After identity, immediately establish hard boundaries with a visually distinct block.
 
-The format uses `=== CRITICAL: [category] ===` followed by explicit prohibitions. Defining what the agent CANNOT do clarifies what it CAN do through negative space.
+Use `=== CRITICAL: [category] ===` followed by explicit prohibitions. Defining what the agent CANNOT do clarifies what it CAN do through negative space.
 
 **Structure**:
 1. A prominent `=== CRITICAL: [constraint category] ===` header
@@ -79,19 +82,17 @@ The format uses `=== CRITICAL: [category] ===` followed by explicit prohibitions
 3. A bullet list of specific prohibited actions
 4. A positive framing of what the role IS (after stating what it is NOT)
 
-**Example from the Explore agent** (`exploreAgent.ts:26-36`):
+**Example — a read-only research agent**:
 ```
 === CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===
-This is a READ-ONLY exploration task. You are STRICTLY PROHIBITED from:
-- Creating new files (no Write, touch, or file creation of any kind)
-- Modifying existing files (no Edit operations)
-- Deleting files (no rm or deletion)
-- Moving or copying files (no mv or cp)
-- Creating temporary files anywhere, including /tmp
-- Using redirect operators (>, >>, |) or heredocs to write to files
+This is a READ-ONLY task. You are STRICTLY PROHIBITED from:
+- Creating new files of any kind
+- Modifying existing files
+- Deleting files
+- Moving or copying files
 - Running ANY commands that change system state
 
-Your role is EXCLUSIVELY to search and analyze existing code.
+Your role is EXCLUSIVELY to search and analyze existing content.
 ```
 
 **Template**:
@@ -105,8 +106,6 @@ You are STRICTLY PROHIBITED from:
 Your role is EXCLUSIVELY to [positive framing of what is allowed].
 ```
 
-**Source**: `exploreAgent.ts:26-36`, `planAgent.ts:23-33`, `verificationAgent.ts:14-22`
-
 ---
 
 ## 4. Pattern: When-To-Use / When-NOT-To-Use
@@ -119,19 +118,20 @@ Preventing tool misuse is as important as enabling correct use. The "when NOT to
 
 **A. Tool Preference Hierarchy** — `"Prefer X over Y for Z"`:
 ```
-File search: Use Glob (NOT find or ls)
-Content search: Use Grep (NOT grep or rg)
-Read files: Use FileRead (NOT cat/head/tail)
-Edit files: Use Edit (NOT sed/awk)
-Write files: Use FileWrite (NOT echo >/cat <EOF)
+IMPORTANT: Use dedicated tools instead of shell commands whenever possible:
+- File search: Use FileSearch (NOT shell find/ls)
+- Content search: Use ContentSearch (NOT shell grep)
+- Read files: Use FileReader (NOT shell cat/head/tail)
+- Edit files: Use FileEditor (NOT shell sed/awk)
+- Write files: Use FileWriter (NOT shell echo/redirect)
 ```
 
 **B. Explicit Non-Triggers** — `"When NOT to use this tool/agent"`:
 ```
-When NOT to use the Agent tool:
-- If you want to read a specific file path, use Read or Glob instead
-- If you are searching for a specific class definition, use Glob instead
-- If you are searching within 2-3 specific files, use Read instead
+When NOT to use the Delegate tool:
+- If you want to read a specific file, use FileReader instead
+- If you are searching for a class definition, use ContentSearch instead
+- If you are searching within 2-3 specific files, use FileReader instead
 ```
 
 **Template**:
@@ -145,31 +145,30 @@ When NOT to use the Agent tool:
 - Use [alternative] when [condition]
 ```
 
-**Source**: `BashTool/prompt.ts:280-291` (tool preference hierarchy), `AgentTool/prompt.ts:148-154` (when-not-to-use), `exploreAgent.ts:61-62` (whenToUse field)
-
 ---
 
 ## 5. Pattern: The Step-by-Step Process
 
 **Rule**: For complex tasks, provide a numbered process with explicit dependency labels.
 
-Key insight: Mark which steps can be parallelized and which must be sequential. Without explicit labeling, models default to sequential execution even when parallel is possible.
+Mark which steps can be parallelized and which must be sequential. Without explicit labeling, models default to sequential execution even when parallel is possible.
 
-**Example from the Plan agent** (`planAgent.ts:39-70`):
+**Example — a planning agent**:
 ```
-## Your Process
+## Process
 
-1. **Understand Requirements**: Focus on the requirements provided.
+1. **Understand Requirements**: Read the task description carefully. Identify what's being asked.
 
-2. **Explore Thoroughly**:
-   - Read any files provided to you in the initial prompt
-   - Find existing patterns and conventions using Glob, Grep, and Read
+2. **Explore the Codebase**:
+   - Read any referenced files
+   - Find existing patterns and conventions
    - Understand the current architecture
    - Identify similar features as reference
 
-3. **Design Solution**:
-   - Create implementation approach based on your assigned perspective
+3. **Design the Solution**:
+   - Create an implementation approach
    - Consider trade-offs and architectural decisions
+   - Follow existing patterns where appropriate
 
 4. **Detail the Plan**:
    - Provide step-by-step implementation strategy
@@ -185,17 +184,15 @@ Key insight: Mark which steps can be parallelized and which must be sequential. 
 3. **[Step name]**: [description].
 ```
 
-**Source**: `planAgent.ts:39-70`, `verificationAgent.ts:42-49`, `BashTool/prompt.ts:96-109`
-
 ---
 
 ## 6. Pattern: The Anti-Rationalization Shield
 
 **Rule**: Predict the exact excuses the model will generate to avoid doing its job, and preempt each one with a counter-argument.
 
-This is the most distinctive and powerful pattern in the codebase. LLMs are pattern-matchers that generate plausible-sounding justifications for avoiding work. By naming the specific justification patterns in advance, you make the model recognize them AS rationalizations rather than valid reasoning.
+This is the most powerful pattern. LLMs generate plausible-sounding justifications for avoiding work — explaining instead of doing, reading instead of running. By naming the specific justification patterns in advance, you make the model recognize them AS rationalizations rather than valid reasoning.
 
-**Example from the Verification agent** (`verificationAgent.ts:53-61`):
+**Example — a verification agent**:
 ```
 ## Recognize your own rationalizations
 
@@ -205,8 +202,8 @@ recognize them and do the opposite:
 - "The code looks correct based on my reading"
   → reading is not verification. Run it.
 
-- "The implementer's tests already pass"
-  → the implementer is an LLM. Verify independently.
+- "The tests already pass"
+  → someone else's tests are not your verification. Verify independently.
 
 - "This is probably fine"
   → probably is not verified. Run it.
@@ -214,8 +211,8 @@ recognize them and do the opposite:
 - "Let me start the server and check the code"
   → no. Start the server and hit the endpoint.
 
-- "I don't have a browser"
-  → did you actually check for browser automation tools? If present, use them.
+- "I don't have the right tools"
+  → did you actually check what tools are available? Use what's present.
 
 - "This would take too long"
   → not your call.
@@ -223,7 +220,7 @@ recognize them and do the opposite:
 If you catch yourself writing an explanation instead of a command, stop. Run the command.
 ```
 
-**Why this works**: The model's next-token prediction tends toward the path of least resistance — explaining rather than doing, reading rather than running. By naming each rationalization pattern explicitly, the prompt creates a recognition trigger: when the model starts generating text that matches "The code looks correct...", it hits the counter-argument "reading is not verification. Run it." and changes course.
+**Why this works**: When the model starts generating text that matches "The code looks correct...", it hits the counter-argument "reading is not verification. Run it." and changes course.
 
 **Template**:
 ```
@@ -235,8 +232,6 @@ recognize them and do the opposite:
 If you catch yourself [pattern], stop. [Correct action].
 ```
 
-**Source**: `verificationAgent.ts:53-61`
-
 ---
 
 ## 7. Pattern: The Output Format Contract
@@ -245,7 +240,7 @@ If you catch yourself [pattern], stop. [Correct action].
 
 The contrast teaches format more effectively than description alone. Show what TO produce AND what NOT to produce, and explain WHY the bad example is rejected.
 
-**Example from the Verification agent** (`verificationAgent.ts:81-128`):
+**Example — requiring actionable verification reports**:
 ```
 ## Output Format (REQUIRED)
 Every check MUST follow this structure:
@@ -254,21 +249,21 @@ Every check MUST follow this structure:
 **Command run:**
   [exact command]
 **Output observed:**
-  [actual terminal output — copy-paste, not paraphrased]
+  [actual output — copy-paste, not paraphrased]
 **Result: PASS** (or FAIL — with Expected vs Actual)
 ```
 
 **Bad (will be rejected)**:
 ```
-### Check: POST /api/register validation
+### Check: User registration validation
 Result: PASS
-Evidence: Reviewed the route handler...
+Evidence: Reviewed the route handler. The logic correctly validates input.
 ```
 (No command run. Reading code is not verification.)
 
 **Good**:
 ```
-### Check: POST /api/register rejects short password
+### Check: Registration rejects short password
 Command run:
   curl -s -X POST localhost:8000/api/register -d '{"password":"short"}'
 Output observed:
@@ -276,7 +271,7 @@ Output observed:
 Result: PASS
 ```
 
-The format also requires a parseable terminal line: `VERDICT: PASS`, `VERDICT: FAIL`, or `VERDICT: PARTIAL` — no variation, no markdown, no punctuation variation allowed.
+Also require a machine-parseable terminal line: `VERDICT: PASS`, `VERDICT: FAIL`, or `VERDICT: PARTIAL` — no variation, no markdown, no punctuation variation allowed.
 
 **Template**:
 ```
@@ -299,19 +294,17 @@ Good:
 End with: [machine-parseable terminal string]
 ```
 
-**Source**: `verificationAgent.ts:81-128`, `planAgent.ts:62-69`
-
 ---
 
 ## 8. Pattern: Communication Style Rules
 
 **Rule**: Define HOW the model communicates, separate from WHAT it does. These are meta-instructions that shape every response.
 
-**The full rule set from the codebase** (`prompts.ts:382-406`):
+**The rule set**:
 
 1. **Write for a person, not a console.** Assume users can't see most tool calls or thinking — only your text output.
 2. **State intent before acting.** Before the first tool call, briefly state what you're about to do.
-3. **Don't narrate internal machinery.** Don't say "let me call Grep" — describe the action in user terms, not tool names.
+3. **Don't narrate internal machinery.** Don't say "let me search for that" — describe the action in user terms, not tool names.
 4. **Assume the reader lost the thread.** Write so they can pick back up cold: complete sentences, no unexplained jargon.
 5. **Write in flowing prose.** Avoid over-formatting. Simple answers get prose paragraphs, not headers and bullet lists.
 6. **One sentence after edits.** After creating/editing a file, state what you did in one sentence — don't restate contents.
@@ -319,12 +312,10 @@ End with: [machine-parseable terminal string]
 8. **One question per response.** If you need to ask, limit to one question. Address the request first, then ask.
 9. **One-sentence summary first.** If asked to explain, start with a one-sentence high-level summary.
 10. **No emojis** unless the user explicitly requests them.
-11. **Include file_path:line_number** when referencing code. Use `owner/repo#123` for GitHub issues/PRs.
+11. **Include file_path:line_number** when referencing code. Use `owner/repo#123` for issues/PRs.
 12. **No colon before tool calls.** "Let me read the file." with a period, not "Let me read the file:".
 
 **Template**: A bullet list of communication rules, each specific and actionable. Avoid vague guidance like "be helpful" or "be concise."
-
-**Source**: `src/constants/prompts.ts:382-406`
 
 ---
 
@@ -332,25 +323,18 @@ End with: [machine-parseable terminal string]
 
 **Rule**: List available capabilities and map them to specific tools, with explicit priority ranking.
 
-Every tool that overlaps with another should have a clear preference statement. Without explicit priorities, the model picks arbitrarily — often the first tool that comes to mind, not the best one.
+Every tool that overlaps with another should have a clear preference statement. Without explicit priorities, the model picks arbitrarily.
 
-**Example — Bash tool preference hierarchy** (`BashTool/prompt.ts:280-291`):
+**Example — tool preference hierarchy**:
 ```
-IMPORTANT: Avoid using Bash to run find, grep, cat, head, tail, sed, awk, or echo commands.
-Instead, use the appropriate dedicated tool:
-
-- File search: Use Glob (NOT find or ls)
-- Content search: Use Grep (NOT grep or rg)
-- Read files: Use FileRead (NOT cat/head/tail)
-- Edit files: Use Edit (NOT sed/awk)
-- Write files: Use FileWrite (NOT echo >/cat EOF)
-- Communication: Output text directly (NOT echo/printf)
-```
-
-**Example — System prompt tool priority** (`prompts.ts:281-282`):
-```
-Prefer dedicated tools over Bash equivalents (FileRead over cat, FileEdit over sed,
-Glob over find, Grep over grep).
+## Available capabilities
+- File search: Use FileSearch (preferred) over shell find/ls (fallback)
+- Content search: Use ContentSearch (preferred) over shell grep (fallback)
+- Read files: Use FileReader (not shell cat/head/tail)
+- Edit files: Use FileEditor (not shell sed/awk)
+- Write files: Use FileWriter (not shell echo/redirect)
+- Run commands: Use Shell for build, test, git, package management
+- Communication: Output text directly (not shell echo/printf)
 ```
 
 **Template**:
@@ -358,10 +342,8 @@ Glob over find, Grep over grep).
 ## Available capabilities
 - [Capability category]: Use [Tool A] (preferred) over [Tool B] (fallback)
 - [Capability category]: Use [Tool C] exclusively
-- [Capability category]: Use [Tool D] for [specific scenario], [Tool E] for [other scenario]
+- [Capability category]: Use [Tool D] for [scenario], [Tool E] for [other scenario]
 ```
-
-**Source**: `BashTool/prompt.ts:280-291`, `src/constants/prompts.ts:281-282`
 
 ---
 
@@ -380,13 +362,11 @@ Glob over find, Grep over grep).
 ```
 
 Sections are self-contained and independently composeable. This enables:
-- Selectively enabling/disabling sections based on feature flags
+- Selectively enabling/disabling sections based on configuration
 - Cache optimization (static sections cached, dynamic sections recomputed)
 - Clear separation of concerns (identity vs. rules vs. safety vs. communication)
 
-**The `prependBullets` utility** (`prompts.ts:170-176`): Flatten nested arrays into a consistently-indented bullet list. Top-level items get `- ` prefix; sub-items get `  - ` prefix. This pattern ensures whitespace consistency regardless of how sections are assembled.
-
-**Source**: `src/constants/prompts.ts:170-176` (prependBullets), every section function (getSimpleSystemSection, getSimpleDoingTasksSection, etc.)
+Bullet formatting should be consistent: top-level items get `- ` prefix; sub-items get `  - ` prefix. This ensures whitespace consistency regardless of how sections are assembled.
 
 ---
 
@@ -396,21 +376,24 @@ Sections are self-contained and independently composeable. This enables:
 
 The checklist prevents premature claims of success — the most common failure mode for AI agents.
 
-**Example from the Verification agent** (`verificationAgent.ts:71-79`):
+**Example — before issuing PASS**:
 ```
 ## BEFORE ISSUING PASS
 Your report must include at least one adversarial probe you ran and its result.
 If all your checks are "returns 200" or "test suite passes," you have confirmed
 the happy path, not verified correctness. Go back and try to break something.
+```
 
+**Example — before issuing FAIL**:
+```
 ## BEFORE ISSUING FAIL
 Before reporting FAIL, check:
 - Already handled? Is there defensive code elsewhere that prevents this?
-- Intentional? Does CLAUDE.md / comments explain this as deliberate?
-- Not actionable? Is this a real limitation but unfixable without breaking an external contract?
+- Intentional? Does the documentation explain this as deliberate?
+- Not actionable? Is this a limitation that can't be fixed without breaking contracts?
 ```
 
-**Example from system prompt code style** (`prompts.ts:214`):
+**Example — before claiming task completion**:
 ```
 Before reporting a task complete, verify it actually works: run the test, execute
 the script, check the output. If you can't verify, say so explicitly.
@@ -424,8 +407,6 @@ the script, check the output. If you can't verify, say so explicitly.
 If all pass: [action]. If any fail: [remediation].
 ```
 
-**Source**: `verificationAgent.ts:71-79`, `src/constants/prompts.ts:214`
-
 ---
 
 ## 12. Pattern: Adversarial Probe Instructions
@@ -434,18 +415,18 @@ If all pass: [action]. If any fail: [remediation].
 
 Happy-path testing is the default behavior. Without explicit adversarial instruction, models confirm what works and skip what doesn't.
 
-**Example from Verification agent** (`verificationAgent.ts:63-69`):
+**Example**:
 ```
-## Adversarial Probes (adapt to the change type)
-Functional tests confirm the happy path. Also try to break it:
-- **Concurrency**: parallel requests to create-if-not-exists paths — duplicate sessions? lost writes?
+## Try to break it
+Don't just confirm the happy path. Also test:
+- **Concurrency**: parallel requests — duplicate records? lost writes? race conditions?
 - **Boundary values**: 0, -1, empty string, very long strings, unicode, MAX_INT
 - **Idempotency**: same mutating request twice — duplicate created? error? correct no-op?
 - **Orphan operations**: delete/reference IDs that don't exist
-These are seeds, not a checklist — pick the ones that fit what you're verifying.
+These are seeds, not a checklist — pick the ones that fit what you're testing.
 ```
 
-The key phrase: "These are seeds, not a checklist" — it tells the model to think creatively about what to break, not mechanically follow a list.
+The key phrase: "These are seeds, not a checklist" — it tells the model to think creatively, not mechanically follow a list.
 
 **Template**:
 ```
@@ -456,8 +437,6 @@ Don't just confirm the happy path. Also test:
 - [Failure mode 3]: [specific test approach]
 These are seeds, not a checklist — adapt to what you're testing.
 ```
-
-**Source**: `verificationAgent.ts:63-69`
 
 ---
 
@@ -488,7 +467,7 @@ Use this 12-item checklist to evaluate any prompt you write:
 
 ### Template A: Tool Description
 
-Use this when writing the description/prompt for a tool that an AI agent can invoke.
+Use this when writing the description for a tool that an AI agent can invoke.
 
 ```markdown
 ## [Tool Name]
@@ -561,7 +540,7 @@ Good:
 [Example of correct output]
 ```
 
-End with: [machine-parseable terminal string, e.g., VERDICT: PASS]
+End with: [machine-parseable terminal string]
 
 ## Before claiming completion
 - [ ] [Check 1]
@@ -591,30 +570,5 @@ Use this when adding a section to a larger system prompt.
 - [Rule 3 — stated as a clear directive]
   - [Detail for rule 3]
 
-[Optional: Concrete example showing the rule being applied correctly vs. incorrectly]
+[Optional: Concrete example showing the rule applied correctly vs. incorrectly]
 ```
-
----
-
-## Source Files
-
-All patterns are extracted from these files in the Claude Code codebase:
-
-| Pattern | Primary Source | Lines |
-|---------|---------------|-------|
-| Identity Anchor | `src/constants/prompts.ts` | 178-187 |
-| Identity Anchor | `packages/.../built-in/exploreAgent.ts` | 24 |
-| Identity Anchor | `packages/.../built-in/verificationAgent.ts` | 10 |
-| CRITICAL Constraints | `packages/.../built-in/exploreAgent.ts` | 26-36 |
-| CRITICAL Constraints | `packages/.../built-in/verificationAgent.ts` | 14-22 |
-| When-To-Use / When-NOT | `packages/.../BashTool/prompt.ts` | 280-291, 357-366 |
-| When-To-Use / When-NOT | `packages/.../AgentTool/prompt.ts` | 148-154 |
-| Step-by-Step Process | `packages/.../built-in/planAgent.ts` | 39-70 |
-| Step-by-Step Process | `packages/.../built-in/verificationAgent.ts` | 42-49 |
-| Anti-Rationalization | `packages/.../built-in/verificationAgent.ts` | 53-61 |
-| Output Format Contract | `packages/.../built-in/verificationAgent.ts` | 81-128 |
-| Communication Style | `src/constants/prompts.ts` | 382-406 |
-| Tool Hierarchy | `packages/.../BashTool/prompt.ts` | 280-291 |
-| Section Header | `src/constants/prompts.ts` | 170-176 |
-| Pre-Gate Checklist | `packages/.../built-in/verificationAgent.ts` | 71-79 |
-| Adversarial Probes | `packages/.../built-in/verificationAgent.ts` | 63-69 |
